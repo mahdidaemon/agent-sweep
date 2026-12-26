@@ -1,16 +1,28 @@
+<div align="center">
+
 # agent-sweep
 
-<p align="center"><img src="docs/banner.svg" alt="agent-sweep: clear what coding agents and browser automation leave behind" width="640"></p>
+**Reclaim RAM and `/tmp` space left behind by orphaned headless browsers and idle coding-agent sessions on Linux.**
 
-[![tests](https://github.com/emoubarak/agent-sweep/actions/workflows/test.yml/badge.svg)](https://github.com/emoubarak/agent-sweep/actions/workflows/test.yml)
-![License: MIT](https://img.shields.io/badge/license-MIT-blue)
-![No dependency](https://img.shields.io/badge/dependencies-none-brightgreen)
+[![Tests](https://github.com/emoubarak/agent-sweep/actions/workflows/test.yml/badge.svg)](https://github.com/emoubarak/agent-sweep/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-3a9bff)](LICENSE)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3a9bff)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-30d158)
 
-**Free the memory and `/tmp` space that dead headless browsers and old agent sessions still hold on your Linux machine.**
+<p>
+  <a href="#install">Quick Start</a> ·
+  <a href="#use">Usage</a> ·
+  <a href="#what-is-never-touched">Safety Rules</a> ·
+  <a href="#configuration">Configuration</a>
+</p>
 
-- **It lists first.** Nothing is stopped or deleted until you add `--apply` or enable the timers.
-- **It spares what is in use.** Active session folders, browsers with a live parent and profiles under `~/.config` are [not touched](#what-is-never-touched).
-- **It stays local.** One Python file reading `/proc`: no network, no account, no model.
+</div>
+
+---
+
+- **Dry-run first:** nothing is killed or deleted until you pass `--apply` or enable the systemd timers.
+- **Spares live work:** active session folders, browsers with live parents, and user profiles under `~/.config` are [never touched](#what-is-never-touched).
+- **100% local & stdlib-only:** one Python script reading `/proc`, zero external dependencies or network calls.
 
 ```text
 $ agent-sweep ram
@@ -78,7 +90,7 @@ agent-sweep install --enable
 
 - Owns the clean-up of leftovers of the current user: orphaned automation browsers, declared helper daemons, idle agent session folders and stale files in the temp folder.
 - Leaves services to systemd and containers to their engine. Does not manage other users' processes or files (see [What is never touched](#what-is-never-touched)).
-- Works with Claude Code's session folders and transcripts if present. Without them, the browser and temp file cleanup still runs.
+- Works with any coding agent session folders and transcripts if configured. Without them, orphaned browser and temp-file cleanup still runs.
 - Works with systemd if present: timers, and a check that spares a service's main process. Without `systemctl`, run it by hand; that check is skipped, so read the dry run first.
 
 ## Data sources
