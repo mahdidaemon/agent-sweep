@@ -4,7 +4,7 @@
 
 **Reclaim RAM and `/tmp` space left behind by orphaned headless browsers and idle coding-agent sessions on Linux.**
 
-[![Tests](https://github.com/emoubarak/agent-sweep/actions/workflows/test.yml/badge.svg)](https://github.com/emoubarak/agent-sweep/actions/workflows/test.yml)
+[![Tests](https://github.com/mahdidaemon/agent-sweep/actions/workflows/test.yml/badge.svg)](https://github.com/mahdidaemon/agent-sweep/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3a9bff)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3a9bff)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-30d158)
@@ -41,7 +41,7 @@ $ agent-sweep tmp
 Linux, Python 3.11 or later, no dependencies.
 
 ```sh
-git clone https://github.com/emoubarak/agent-sweep
+git clone https://github.com/mahdidaemon/agent-sweep
 mkdir -p ~/.local/bin
 ln -s "$PWD/agent-sweep/agent-sweep" ~/.local/bin/agent-sweep
 agent-sweep install     # writes the commented config and the systemd user units, enables nothing
