@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """agent-sweep: clear what coding agents and browser automation leave behind on a Linux machine.
 
-    agent-sweep ram              orphaned automation browsers, orphaned helper daemons, long idle agent session folders
+    agent-sweep ram              orphaned automation browsers, helper daemons and preview servers, long idle agent
+                                 session folders
     agent-sweep tmp [--hours N]  your stale files in /tmp (often a tmpfs, so RAM), and browsers of finished sessions
     add --apply to act; without it nothing is stopped or deleted, the actions are only listed
 
@@ -42,6 +43,9 @@ TEMPLATE = """# agent-sweep settings. Nothing is required: every value shown is 
 # idle_hours = 48
 # [tmp]
 # idle_hours = 6
+# [servers]                              # forgotten preview servers: off until you list commands
+# commands = ["python* -m http.server*"]
+# idle_hours = 24
 """
 
 DEFAULTS = {
@@ -61,6 +65,11 @@ DEFAULTS = {
         "root": "/tmp",
         "idle_hours": 6,
         "keep": ["*/.X11-unix/*", "*/.ICE-unix/*", "*/tmux-*", "*.lock"],
+    },
+    "servers": {
+        "commands": [],                          # globs on the command line, its program without the folder
+        "idle_hours": 24,
+        "session_env": "CLAUDE_CODE_SESSION_ID",  # names the agent session that started the server
     },
     "daemons": [],
 }
@@ -90,6 +99,10 @@ def load_config():
             cfg[section].update(value)
     elif os.environ.get("AGENT_SWEEP_CONFIG"):
         sys.exit(f"agent-sweep: no such config file: {path}")
+
+    commands = cfg["servers"]["commands"]
+    if not isinstance(commands, list) or any(not isinstance(c, str) or c[:1] in ("", "*", "?", "[") for c in commands):
+        sys.exit(f"agent-sweep: [servers] commands in {path} must be a list, each entry starting with a program name")
 
     def expand(p):
         return os.path.abspath(os.path.expanduser(p.format(uid=UID)))
@@ -149,8 +162,8 @@ class Processes:
             if a and a[0].endswith("systemd") and "--user" in a:
                 self.adopters.add(p)
 
-    def orphan(self, pid):
-        return self.all[pid]["ppid"] in self.adopters and not service_main_pid(pid)
+    def orphan(self, pid, transient=True):
+        return self.all[pid]["ppid"] in self.adopters and not service_main_pid(pid, transient)
 
     def tree(self, pid):
         children = {}
@@ -180,16 +193,19 @@ class Processes:
         return held
 
 
-def service_main_pid(pid):
-    """True if pid is the MainPID of a systemd service: a browser run as a service also has systemd as its parent."""
+def service_main_pid(pid, transient=True):
+    """True if pid is the MainPID of a systemd service: a browser run as a service also has systemd as its parent.
+
+    transient=False leaves out the services of `systemd-run`, which have no unit file and are gone at the next boot."""
     unit = read(pid, "cgroup").strip().rsplit("/", 1)[-1]
     if not unit.endswith(".service") or unit.startswith("user@") or not shutil.which("systemctl"):
         return False
     for scope in (["--user"], []):
-        r = subprocess.run(["systemctl", *scope, "show", "-p", "MainPID", "--value", unit],
+        r = subprocess.run(["systemctl", *scope, "show", "-p", "MainPID", "-p", "Transient", unit],
                            capture_output=True, text=True)
-        if r.stdout.strip() == str(pid):
-            return True
+        shown = r.stdout.split()
+        if f"MainPID={pid}" in shown:
+            return transient or "Transient=yes" not in shown
     return False
 
 
@@ -210,6 +226,26 @@ def connected_ports():
                         ports.add(int(c[1].rsplit(":", 1)[1], 16))
         except OSError:
             pass
+    return ports
+
+
+def listening_ports(pid):
+    """TCP ports pid listens on."""
+    sockets, ports = set(), set()
+    try:
+        for f in os.listdir(f"/proc/{pid}/fd"):
+            try:
+                sockets.add(os.readlink(f"/proc/{pid}/fd/{f}"))
+            except OSError:
+                pass
+        for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+            with open(f) as h:
+                for line in h.read().splitlines()[1:]:
+                    c = line.split()
+                    if c[3] == "0A" and f"socket:[{c[9]}]" in sockets:
+                        ports.add(int(c[1].rsplit(":", 1)[1], 16))
+    except OSError:
+        pass
     return ports
 
 
@@ -250,6 +286,35 @@ def browsers(procs, cfg):
         yield p, a, profile
 
 
+def servers(procs, cfg, since, clients):
+    """(pid, ports) of forgotten preview servers: orphaned, started before `since`, and nothing shows a use after it."""
+    for p, s in procs.all.items():
+        a = argv(p)
+        if not a or s["start"] > since:
+            continue
+        line = " ".join([os.path.basename(a[0]), *a[1:]])
+        if not any(fnmatch.fnmatchcase(line, c) for c in cfg["servers"]["commands"]):
+            continue
+        ports = listening_ports(p)
+        if not ports or ports & clients or not procs.orphan(p, transient=False) or logged(p, since):
+            continue
+        env = dict(v.split("=", 1) for v in read(p, "environ").split("\0") if "=" in v)
+        if not talked(cfg, env.get(cfg["servers"]["session_env"]), since):
+            yield p, ports
+
+
+def logged(pid, since):
+    """True if the file pid writes its output to has changed: most servers log each request."""
+    for n in (1, 2):
+        try:
+            st = os.stat(f"/proc/{pid}/fd/{n}")
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_mtime > since:
+            return True
+    return False
+
+
 # --- sessions ----------------------------------------------------------------------------------------------------
 
 def session_dirs(cfg):
@@ -283,6 +348,20 @@ def newest_and_size(folder, skip=None):
             if name:
                 size += st.st_size
     return newest, size
+
+
+def talked(cfg, session, since):
+    """True if a transcript of this session, subagent ones included, was written after `since`."""
+    for root in cfg["sessions"]["transcripts"] if session else []:
+        for base, _, names in os.walk(root):
+            for name in names:
+                if name == f"{session}.jsonl" or (name.endswith(".jsonl") and session in base.split(os.sep)):
+                    try:
+                        if os.path.getmtime(os.path.join(base, name)) > since:
+                            return True
+                    except OSError:
+                        pass
+    return False
 
 
 def active_sessions(cfg, since, skip=None):
@@ -566,6 +645,19 @@ def sweep_ram(cfg, say):
             if say.apply:
                 stop([p])
 
+    for p, ports in servers(procs, cfg, now - cfg["servers"]["idle_hours"] * 3600, clients):
+        pids = procs.tree(p)
+        kb = sum(memory_kb(x) for x in pids)
+        try:
+            folder = os.readlink(f"/proc/{p}/cwd")
+        except OSError:
+            folder = "?"
+        say(f"forgotten preview server: pid {p}, port {', '.join(map(str, sorted(ports)))}, "
+            f"up {(now - procs.all[p]['start']) / 3600:.0f} h, folder {folder}, started with: {' '.join(argv(p))}")
+        freed += kb
+        if say.apply:
+            stop(pids)
+
     held = procs.held_paths()
     since = now - cfg["sessions"]["idle_hours"] * 3600
     active = active_sessions(cfg, since)
@@ -650,7 +742,7 @@ def sweep_tmp(cfg, say, hours):
 def main(argv_=None):
     ap = argparse.ArgumentParser(prog=NAME, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
-    for name, help_ in (("ram", "orphaned browsers, daemons, idle session folders"),
+    for name, help_ in (("ram", "orphaned browsers, daemons, preview servers, idle session folders"),
                         ("tmp", "stale files in the temp folder")):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--apply", action="store_true", help="really stop and delete")

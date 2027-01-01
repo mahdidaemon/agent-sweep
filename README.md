@@ -54,7 +54,7 @@ agent-sweep tmp
 
 ## What it does
 
-Clears what coding agents and browser automation leave behind on a Linux machine: headless browsers whose script died, helper daemons with nothing to talk to, and session scratch folders and temp files that stay in `/tmp`, which on many distributions is held in RAM.
+Clears what coding agents and browser automation leave behind on a Linux machine: headless browsers whose script died, helper daemons with nothing to talk to, preview servers nobody opens any more, and session scratch folders and temp files that stay in `/tmp`, which on many distributions is held in RAM.
 
 For people who run coding agents or browser automation for days on the same machine.
 
@@ -64,7 +64,7 @@ Both commands only list what they would do. Add `--apply` to do it (`tmp --apply
 
 | Command | What it removes |
 |---|---|
-| `ram` | Orphaned Chrome or Chromium started with `--headless` or `--remote-debugging-port`, older than 2 hours, with no DevTools client connected (and its profile if it is in `/tmp`). Daemons you declare, when their browser no longer answers. Agent session folders idle for 48 hours. |
+| `ram` | Orphaned Chrome or Chromium started with `--headless` or `--remote-debugging-port`, older than 2 hours, with no DevTools client connected (and its profile if it is in `/tmp`). Daemons you declare, when their browser no longer answers. Preview servers you list (`python3 -m http.server`...), once [forgotten for 24 hours](docs/instance.md#preview-servers). Agent session folders idle for 48 hours. |
 | `tmp` | Your files in `/tmp` untouched for 6 hours (`--hours N`) that no process of yours holds open, then empty folders. Browsers left by a finished agent session. |
 
 To run them on a timer (`ram` every 15 minutes, `tmp` every hour). The timers run with `--apply`, so read a dry run first:
@@ -78,6 +78,7 @@ agent-sweep install --enable
 ## What is never touched
 
 - A browser whose parent process is alive, or that is the main process of a systemd service.
+- A preview server, until you list its command; then, one with a page connected, one whose log has just changed, one whose agent session is still working, and one with a systemd unit file.
 - A browser whose profile is under `~/.config`, `~/.var`, `~/snap` or a path you add.
 - Anything inside a session folder that is still active: a recently changed file, a process working there, or a recent transcript (subagent ones included) named after the folder or mentioning its path. The folder is judged as a whole, so old notes in a live session stay. A folder with no transcript of its name waits at least `sessions.idle_hours` (48), even under `tmp`.
 - Other users' processes and files.
@@ -88,7 +89,7 @@ agent-sweep install --enable
 
 ## Scope
 
-- Owns the clean-up of leftovers of the current user: orphaned automation browsers, declared helper daemons, idle agent session folders and stale files in the temp folder.
+- Owns the clean-up of leftovers of the current user: orphaned automation browsers, declared helper daemons and preview servers, idle agent session folders and stale files in the temp folder.
 - Leaves services to systemd and containers to their engine. Does not manage other users' processes or files (see [What is never touched](#what-is-never-touched)).
 - Works with any coding agent session folders and transcripts if configured. Without them, orphaned browser and temp-file cleanup still runs.
 - Works with systemd if present: timers, and a check that spares a service's main process. Without `systemctl`, run it by hand; that check is skipped, so read the dry run first.
@@ -98,6 +99,7 @@ agent-sweep install --enable
 Local only, no network, no account, no model.
 
 - Running processes, open files and TCP connections: local `/proc`.
+- Preview servers: their command line, listening ports, log file date and the session named in their environment.
 - Service main PIDs: local `systemctl show`.
 - Temp files and session folders: local files under `/tmp` (configurable).
 - Session activity: local agent transcripts (`.jsonl`), searched for session folder paths.
@@ -123,6 +125,7 @@ One Python file reading `/proc`. "Orphaned" is decided from the parent process, 
 ## Known limits
 
 - A browser you start on purpose with `nohup` or `setsid`, headless, with no client connected, looks orphaned. Protect its profile path or run it as a service.
+- A preview server keeps no trace of its last visit unless it logs to a file: one you open from time to time, started by a session that is over, is stopped after 24 hours. Give it a systemd unit to keep it.
 - Any file in `/tmp` older than the limit and not held open goes, whoever in your session wrote it. Run without `--apply` first.
 - Open files and working directories are only visible for your own processes.
 - A session that stays silent longer than the delay, with no process in its folder, counts as finished. Transcripts kept outside `~/.claude/projects` must be listed in the config.

@@ -2,6 +2,7 @@
 process uses, so --apply cannot touch anything else on the machine running the tests."""
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -175,6 +176,108 @@ class Orphans(Sandbox):
         self.write(session / "scratchpad" / "profile" / "Cache")   # the browser keeps writing its own profile
         self.run_tool("tmp", "--hours", str(HOURS), "--apply")
         self.assertFalse(self.alive(pid))
+
+
+class Servers(Orphans):
+    """Preview servers. The program has a name of its own, so --apply cannot reach a real one."""
+    test_orphan_is_listed_then_stopped_and_its_profile_removed = None
+    test_browser_of_a_finished_session = None
+
+    def setUp(self):
+        super().setUp()
+        self.name = f"fakeserver{os.getpid()}"
+        with self.config.open("a") as f:
+            f.write(f'[servers]\ncommands = ["{self.name} -m http.server*"]\nidle_hours = {HOURS}\n')
+
+    def serve(self, log=None, **env):
+        """An orphaned `http.server` on a free port: (pid, port)."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        launcher = ("import subprocess, sys; out = open(sys.argv[1], 'a'); print(subprocess.Popen(sys.argv[2:], "
+                    "executable=sys.executable, stdout=out, stderr=out, start_new_session=True).pid)")
+        r = subprocess.run([sys.executable, "-c", launcher, str(log or os.devnull), self.name, "-m", "http.server",
+                            str(port), "--bind", "127.0.0.1"], capture_output=True, text=True, check=True,
+                           cwd=self.base, env={**os.environ, "CLAUDE_CODE_SESSION_ID": "", **env})
+        pid = int(r.stdout)
+        self.addCleanup(self.kill, pid)
+        parent = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+        if Path(f"/proc/{parent}/comm").read_text().strip() not in ("systemd", "init") and parent != 1:
+            self.skipTest("orphans are adopted by another subreaper here")
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return pid, port
+            except OSError:
+                time.sleep(0.05)
+        self.fail("the server did not start")
+
+    def test_a_forgotten_server_is_listed_then_stopped_and_one_in_use_stays(self):
+        pid, port = self.serve()
+        browsed, browsed_port = self.serve()
+        client = socket.create_connection(("127.0.0.1", browsed_port))
+        self.addCleanup(client.close)
+        log = self.base / "requests.log"
+        read, _ = self.serve(log=log)
+        ours, _ = self.serve(CLAUDE_CODE_SESSION_ID="abc")
+        time.sleep(1.5)
+        self.write(log, "GET /")
+        self.write(self.transcripts / "p" / "abc" / "subagents" / "agent-1.jsonl")
+
+        out = self.run_tool("ram")
+        self.assertIn(f"[dry run] forgotten preview server: pid {pid}, port {port},", out)
+        self.assertEqual(out.count("preview server"), 1, out)
+        self.assertTrue(self.alive(pid))
+
+        self.write(log, "GET /")
+        self.write(self.transcripts / "p" / "abc" / "subagents" / "agent-1.jsonl")
+        self.run_tool("ram", "--apply")
+        self.assertFalse(self.alive(pid))
+        self.assertTrue(self.alive(browsed), "a page is connected")
+        self.assertTrue(self.alive(read), "its log has just changed")
+        self.assertTrue(self.alive(ours), "its session is still working")
+
+    def test_a_young_server_stays(self):
+        self.config.write_text(self.config.read_text().replace(
+            f'http.server*"]\nidle_hours = {HOURS}', 'http.server*"]\nidle_hours = 1'))
+        pid, _ = self.serve()
+        time.sleep(1.5)
+        self.run_tool("ram", "--apply")
+        self.assertTrue(self.alive(pid))
+
+    def test_a_server_started_with_systemd_run_counts_too(self):
+        link = self.base / self.name
+        link.symlink_to(sys.executable)
+        unit = f"agent-sweep-test-server-{os.getpid()}"
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        try:
+            r = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}", str(link), "-m",
+                                "http.server", str(port), "--bind", "127.0.0.1"],
+                               capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            self.skipTest("no systemd user manager")
+        if r.returncode:
+            self.skipTest("no systemd user manager")
+        self.addCleanup(subprocess.run, ["systemctl", "--user", "stop", unit], capture_output=True)
+        time.sleep(2.5)
+        self.assertIn(f"port {port},", self.run_tool("ram"))
+
+    def test_nothing_is_stopped_without_commands(self):
+        self.config.write_text(self.config.read_text().split("[servers]")[0])
+        pid, _ = self.serve()
+        time.sleep(1.5)
+        self.run_tool("ram", "--apply")
+        self.assertTrue(self.alive(pid))
+
+    def test_a_pattern_that_would_match_everything_is_refused(self):
+        for commands in ('"python* -m http.server*"', '["*http.server*"]', '[""]'):
+            self.config.write_text(f"[servers]\ncommands = {commands}\n")
+            r = subprocess.run([sys.executable, str(TOOL), "ram"], capture_output=True, text=True,
+                               env={**os.environ, "AGENT_SWEEP_CONFIG": str(self.config)})
+            self.assertEqual(r.returncode, 1, commands)
+            self.assertIn("starting with a program name", r.stderr)
 
 
 class Config(Sandbox):
