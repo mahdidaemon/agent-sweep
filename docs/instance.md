@@ -44,7 +44,7 @@ commands = ["python* -m http.server*"]
 
 Each entry is a glob on the whole command line, the program without its folder, and must start with a program name. `agent-sweep ram` then stops such a server when all of this is true:
 
-- it is orphaned (the process that launched it is gone) and has no systemd unit file; one started with `systemd-run` counts as forgotten too;
+- it is orphaned (the process that launched it is gone; a shell that only waits for it does not count) and has no systemd unit file; one started with `systemd-run` counts as forgotten too;
 - it has been up for `idle_hours`, and nothing is connected to its port now;
 - the file it logs to, if any, has not changed for `idle_hours`;
 - the agent session named in its environment (`session_env`), if any, has written nothing for `idle_hours`.

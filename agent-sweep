@@ -30,6 +30,7 @@ NAME = "agent-sweep"
 CONFIG_VARIABLE = "AGENT_SWEEP_CONFIG"
 HOME_VARIABLE = "AGENT_SWEEP_HOME"
 UID = os.getuid()
+SHELLS = ("sh", "bash", "dash", "zsh", "fish")
 UNITS = {
     "agent-sweep-ram": ("ram --apply", ("OnBootSec=15min", "OnUnitActiveSec=15min")),
     "agent-sweep-tmp": ("tmp --apply", ("OnCalendar=hourly", "Persistent=true")),
@@ -165,6 +166,15 @@ class Processes:
     def orphan(self, pid, transient=True):
         return self.all[pid]["ppid"] in self.adopters and not service_main_pid(pid, transient)
 
+    def launcher(self, pid):
+        """The topmost shell above pid, or pid: `cd folder && server &` leaves a shell that waits for the server."""
+        while True:
+            parent = self.all[pid]["ppid"]
+            a = argv(parent) if parent in self.all and parent not in self.adopters else []
+            if not a or os.path.basename(a[0]).lstrip("-") not in SHELLS:
+                return pid
+            pid = parent
+
     def tree(self, pid):
         children = {}
         for p, s in self.all.items():
@@ -296,7 +306,8 @@ def servers(procs, cfg, since, clients):
         if not any(fnmatch.fnmatchcase(line, c) for c in cfg["servers"]["commands"]):
             continue
         ports = listening_ports(p)
-        if not ports or ports & clients or not procs.orphan(p, transient=False) or logged(p, since):
+        if not ports or ports & clients or logged(p, since) \
+                or not procs.orphan(procs.launcher(p), transient=False):
             continue
         env = dict(v.split("=", 1) for v in read(p, "environ").split("\0") if "=" in v)
         if not talked(cfg, env.get(cfg["servers"]["session_env"]), since):

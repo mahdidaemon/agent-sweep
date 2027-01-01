@@ -189,19 +189,30 @@ class Servers(Orphans):
         with self.config.open("a") as f:
             f.write(f'[servers]\ncommands = ["{self.name} -m http.server*"]\nidle_hours = {HOURS}\n')
 
-    def serve(self, log=None, **env):
-        """An orphaned `http.server` on a free port: (pid, port)."""
+    def serve(self, log=None, shell=False, **env):
+        """An orphaned `http.server` on a free port, or one under an orphaned shell: (pid, port)."""
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         launcher = ("import subprocess, sys; out = open(sys.argv[1], 'a'); print(subprocess.Popen(sys.argv[2:], "
                     "executable=sys.executable, stdout=out, stderr=out, start_new_session=True).pid)")
-        r = subprocess.run([sys.executable, "-c", launcher, str(log or os.devnull), self.name, "-m", "http.server",
-                            str(port), "--bind", "127.0.0.1"], capture_output=True, text=True, check=True,
-                           cwd=self.base, env={**os.environ, "CLAUDE_CODE_SESSION_ID": "", **env})
+        server = [self.name, "-m", "http.server", str(port), "--bind", "127.0.0.1"]
+        if shell:
+            launcher = launcher.replace("executable=sys.executable, ", "")
+            script = '(exec -a "$0" "$1" "${@:2}") & wait'
+            server = ["bash", "-c", script, server[0], sys.executable, *server[1:]]
+        r = subprocess.run([sys.executable, "-c", launcher, str(log or os.devnull), *server], capture_output=True,
+                           text=True, check=True, cwd=self.base,
+                           env={**os.environ, "CLAUDE_CODE_SESSION_ID": "", **env})
         pid = int(r.stdout)
+        if shell:
+            self.addCleanup(self.kill, pid)
+            time.sleep(0.5)
+            wrapper, pid = pid, int(Path(f"/proc/{pid}/task/{pid}/children").read_text().split()[0])
+            self.assertNotEqual(wrapper, pid)
         self.addCleanup(self.kill, pid)
-        parent = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+        top = wrapper if shell else pid
+        parent = int(Path(f"/proc/{top}/stat").read_text().rpartition(")")[2].split()[1])
         if Path(f"/proc/{parent}/comm").read_text().strip() not in ("systemd", "init") and parent != 1:
             self.skipTest("orphans are adopted by another subreaper here")
         for _ in range(100):
@@ -236,6 +247,28 @@ class Servers(Orphans):
         self.assertTrue(self.alive(browsed), "a page is connected")
         self.assertTrue(self.alive(read), "its log has just changed")
         self.assertTrue(self.alive(ours), "its session is still working")
+
+    def test_a_shell_that_only_waits_for_the_server_does_not_hide_it(self):
+        pid, port = self.serve(shell=True)
+        time.sleep(1.5)
+        self.assertIn(f"pid {pid}, port {port},", self.run_tool("ram"))
+        self.run_tool("ram", "--apply")
+        self.assertFalse(self.alive(pid))
+
+    def test_a_server_whose_shell_has_a_living_parent_stays(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        script = f'(exec -a {self.name} "{sys.executable}" -m http.server {port} --bind 127.0.0.1) & wait'
+        mine = subprocess.Popen(["bash", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(mine.wait)
+        self.addCleanup(mine.kill)
+        time.sleep(0.5)
+        pid = int(Path(f"/proc/{mine.pid}/task/{mine.pid}/children").read_text().split()[0])
+        self.addCleanup(self.kill, pid)
+        time.sleep(1.5)
+        self.run_tool("ram", "--apply")
+        self.assertTrue(self.alive(pid))
 
     def test_a_young_server_stays(self):
         self.config.write_text(self.config.read_text().replace(
